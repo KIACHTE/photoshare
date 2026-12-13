@@ -54,6 +54,18 @@ variable "github_repo" {
   description = "GitHub repository name"
 }
 
+variable "github_owner_id" {
+  type        = string
+  description = "Numeric GitHub owner id (gh api repos/OWNER/REPO --jq .owner.id). Empty = classic OIDC subject"
+  default     = ""
+}
+
+variable "github_repo_id" {
+  type        = string
+  description = "Numeric GitHub repo id (gh api repos/OWNER/REPO --jq .id). Empty = classic OIDC subject"
+  default     = ""
+}
+
 variable "budget_email" {
   type        = string
   description = "Where budget alerts are sent"

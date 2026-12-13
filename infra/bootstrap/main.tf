@@ -41,6 +41,9 @@ data "google_project" "current" {}
 
 locals {
   repo_full = "${var.github_owner}/${var.github_repo}"
+  # GitHub's OIDC "sub" claim. Newer repos use the immutable form with numeric
+  # IDs: repo:OWNER@OWNER_ID/REPO@REPO_ID:...  (set the two id variables).
+  sub_prefix = var.github_repo_id == "" ? "repo:${local.repo_full}" : "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repo}@${var.github_repo_id}"
   # Budget periods must start on the 1st of a month.
   budget_start = formatdate("YYYY-MM-01'T'00:00:00Z", timestamp())
 }
@@ -92,7 +95,7 @@ resource "azuread_application_federated_identity_credential" "pr" {
   display_name   = "github-pull-request"
   audiences      = ["api://AzureADTokenExchange"]
   issuer         = "https://token.actions.githubusercontent.com"
-  subject        = "repo:${local.repo_full}:pull_request"
+  subject        = "${local.sub_prefix}:pull_request"
 }
 
 resource "azuread_application_federated_identity_credential" "main" {
@@ -100,7 +103,7 @@ resource "azuread_application_federated_identity_credential" "main" {
   display_name   = "github-main"
   audiences      = ["api://AzureADTokenExchange"]
   issuer         = "https://token.actions.githubusercontent.com"
-  subject        = "repo:${local.repo_full}:ref:refs/heads/main"
+  subject        = "${local.sub_prefix}:ref:refs/heads/main"
 }
 
 # Manage resources in the subscription.
@@ -222,12 +225,13 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     issuer_uri = "https://token.actions.githubusercontent.com"
   }
   attribute_mapping = {
-    "google.subject"       = "assertion.sub"
-    "attribute.repository" = "assertion.repository"
-    "attribute.ref"        = "assertion.ref"
+    "google.subject"          = "assertion.sub"
+    "attribute.repository"    = "assertion.repository"
+    "attribute.repository_id" = "assertion.repository_id"
+    "attribute.ref"           = "assertion.ref"
   }
   # Only this repository can use the provider
-  attribute_condition = "assertion.repository == '${local.repo_full}'"
+  attribute_condition = var.github_repo_id == "" ? "assertion.repository == '${local.repo_full}'" : "assertion.repository_id == '${var.github_repo_id}'"
 }
 
 resource "google_service_account" "ci" {
@@ -239,7 +243,7 @@ resource "google_service_account" "ci" {
 resource "google_service_account_iam_member" "ci_wif" {
   service_account_id = google_service_account.ci.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${local.repo_full}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/${var.github_repo_id == "" ? "attribute.repository/${local.repo_full}" : "attribute.repository_id/${var.github_repo_id}"}"
 }
 
 # The project exists only for this app, so CI gets Owner on it (needs to manage
