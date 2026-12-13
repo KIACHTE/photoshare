@@ -51,7 +51,10 @@ jobs:
           terraform init -input=false \
             -backend-config="resource_group_name=${{ vars.TF_STATE_RG }}" \
             -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}"
-      - run: terraform apply -input=false -auto-approve
+      # On a fresh environment the azurerm provider can fail with "inconsistent
+      # final plan" for the Function App CORS block (the website URL is unknown
+      # until the storage account exists). A second apply then succeeds.
+      - run: terraform apply -input=false -auto-approve || terraform apply -input=false -auto-approve
       - id: out
         run: |
           for k in resource_group function_app_name api_base_url web_storage_account web_url tenant_id api_client_id web_client_id; do
