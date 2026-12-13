@@ -10,22 +10,24 @@ Timer:
 """
 
 import datetime as dt
+import hashlib
 import hmac
 import json
 import logging
 import os
 import re
+import urllib.parse
 import uuid
 
 import azure.functions as func
 import jwt
+import requests
 from azure.cosmos import CosmosClient
 from azure.cosmos import exceptions as cosmos_exc
 from azure.identity import DefaultAzureCredential
 from azure.keyvault.secrets import SecretClient
-from google.auth import identity_pool
+from google.auth import iam, identity_pool
 from google.auth.transport.requests import Request as GoogleRequest
-from google.cloud import storage
 
 log = logging.getLogger("photoshare")
 app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)  # we validate JWTs ourselves
@@ -101,19 +103,64 @@ def _gcp_credentials():
     return _cache["gcp_creds"]
 
 
-def _bucket():
-    if "bucket" not in _cache:
-        client = storage.Client(project=os.environ["GCP_PROJECT_ID"], credentials=_gcp_credentials())
-        _cache["bucket"] = client.bucket(os.environ["GCS_BUCKET"])
-    return _cache["bucket"]
+# --- Cloud Storage over plain HTTPS -----------------------------------------
+# Deliberately NOT using google-cloud-storage: it pulls in protobuf, which
+# clashes with the protobuf version bundled in the Azure Functions Python worker.
+GCS_HOST = "storage.googleapis.com"
 
 
-def _signing_args() -> dict:
-    """V4 URLs are signed by the IAM signBlob API using the federated token."""
+def _quote(value: str, safe: str = "-_.~") -> str:
+    return urllib.parse.quote(value, safe=safe)
+
+
+def build_signed_url(method, bucket, key, sa_email, now, expires_s, headers, sign_fn) -> str:
+    """Google Cloud Storage V4 signed URL (GOOG4-RSA-SHA256), see
+    https://cloud.google.com/storage/docs/authentication/signatures"""
+    timestamp, datestamp = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    scope = f"{datestamp}/auto/storage/goog4_request"
+    hdrs = {"host": GCS_HOST, **{k.lower(): " ".join(str(v).split()) for k, v in (headers or {}).items()}}
+    names = sorted(hdrs)
+    canonical_headers = "".join(f"{k}:{hdrs[k]}\n" for k in names)
+    signed_headers = ";".join(names)
+    path = f"/{bucket}/{_quote(key, safe='-_.~/')}"
+    params = {
+        "X-Goog-Algorithm": "GOOG4-RSA-SHA256",
+        "X-Goog-Credential": f"{sa_email}/{scope}",
+        "X-Goog-Date": timestamp,
+        "X-Goog-Expires": str(expires_s),
+        "X-Goog-SignedHeaders": signed_headers,
+    }
+    query = "&".join(f"{_quote(k)}={_quote(v)}" for k, v in sorted(params.items()))
+    canonical_request = f"{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers}\nUNSIGNED-PAYLOAD"
+    string_to_sign = "\n".join(
+        ["GOOG4-RSA-SHA256", timestamp, scope, hashlib.sha256(canonical_request.encode()).hexdigest()]
+    )
+    signature = sign_fn(string_to_sign.encode()).hex()
+    return f"https://{GCS_HOST}{path}?{query}&X-Goog-Signature={signature}"
+
+
+def _gcp_token() -> str:
     creds = _gcp_credentials()
     if not creds.valid:
         creds.refresh(GoogleRequest())
-    return {"version": "v4", "service_account_email": os.environ["GCP_SA_EMAIL"], "access_token": creds.token}
+    return creds.token
+
+
+def _signed_url(method: str, key: str, expires_s: int, headers: dict | None = None) -> str:
+    """Signed by the IAM signBlob API with the federated service account."""
+    _gcp_token()
+    sa = os.environ["GCP_SA_EMAIL"]
+    signer = iam.Signer(GoogleRequest(), _gcp_credentials(), sa)
+    return build_signed_url(
+        method, os.environ["GCS_BUCKET"], key, sa, dt.datetime.now(dt.UTC), expires_s, headers, signer.sign
+    )
+
+
+def _delete_object(key: str) -> None:
+    url = f"https://{GCS_HOST}/storage/v1/b/{os.environ['GCS_BUCKET']}/o/{_quote(key, safe='')}"
+    r = requests.delete(url, headers={"Authorization": f"Bearer {_gcp_token()}"}, timeout=15)
+    if r.status_code not in (200, 204, 404):
+        r.raise_for_status()
 
 
 # ---------------------------------------------------------------------------
@@ -153,9 +200,7 @@ def _authenticate(req: func.HttpRequest) -> dict:
 def _presigned_get(key: str | None):
     if not key:
         return None
-    return _bucket().blob(key).generate_signed_url(
-        method="GET", expiration=dt.timedelta(minutes=15), **_signing_args()
-    )
+    return _signed_url("GET", key, 900)
 
 
 def _now():
@@ -230,13 +275,7 @@ def create_upload(req: func.HttpRequest) -> func.HttpResponse:
     # Signed PUT URL. Google enforces the content type and the size range
     # because both headers are part of the signature.
     headers = {"Content-Type": content_type, "x-goog-content-length-range": f"1,{MAX_UPLOAD_BYTES}"}
-    url = _bucket().blob(key).generate_signed_url(
-        method="PUT",
-        expiration=dt.timedelta(minutes=10),
-        content_type=content_type,
-        headers={"x-goog-content-length-range": headers["x-goog-content-length-range"]},
-        **_signing_args(),
-    )
+    url = _signed_url("PUT", key, 600, headers)
     post = {"url": url, "method": "PUT", "headers": headers}
     return _json({"id": photo_id, "upload": post}, 201)
 
@@ -255,9 +294,7 @@ def delete_photo(req: func.HttpRequest) -> func.HttpResponse:
         return _json({"error": "not found"}, 404)
 
     for key in filter(None, [item.get("objectKey"), item.get("thumbnailKey")]):
-        blob = _bucket().blob(key)
-        if blob.exists():
-            blob.delete()
+        _delete_object(key)
     _container().delete_item(photo_id, partition_key=user["oid"])
     return func.HttpResponse(status_code=204)
 

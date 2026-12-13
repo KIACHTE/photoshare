@@ -90,3 +90,43 @@ def test_callback_rejects_wrong_secret(api):
         method="POST", url="/api/photos/callback", headers={"X-Callback-Secret": "wrong"}, body=b"{}"
     )
     assert api.processing_callback(req).status_code == 403
+
+
+def test_signed_url_matches_google_reference(api):
+    """Our dependency-free V4 signer must produce exactly what Google's own
+    library produces (google-cloud-storage is installed for the function)."""
+    import datetime as dt
+    import hashlib
+
+    import google.auth.credentials as gac
+    from google.cloud.storage import _signing
+
+    sa = "photoshare-api@example.iam.gserviceaccount.com"
+
+    def sign(b):
+        return hashlib.sha256(b"k" + b).digest()
+
+    class FakeSigner(gac.Signing, gac.Credentials):
+        signer_email = sa
+        signer = None
+
+        def sign_bytes(self, message):
+            return sign(message)
+
+        def refresh(self, request):
+            pass
+
+    now = dt.datetime(2026, 12, 13, 21, 0, 0)
+    headers = {"Content-Type": "image/png", "x-goog-content-length-range": "1,10485760"}
+    key = "uploads/oid-123/11111111-1111-1111-1111-111111111111.png"
+    reference = _signing.generate_signed_url_v4(
+        FakeSigner(),
+        resource=f"/bucket/{key}",
+        expiration=600,
+        api_access_endpoint="https://storage.googleapis.com",
+        method="PUT",
+        content_type="image/png",
+        headers={"x-goog-content-length-range": "1,10485760"},
+        _request_timestamp=now.strftime("%Y%m%dT%H%M%SZ"),
+    )
+    assert api.build_signed_url("PUT", "bucket", key, sa, now, 600, headers, sign) == reference

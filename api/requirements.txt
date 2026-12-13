@@ -3,6 +3,5 @@ azure-identity>=1.19
 azure-cosmos>=4.9
 azure-keyvault-secrets>=4.9
 google-auth>=2.29
-google-cloud-storage>=2.18
 requests>=2.32
 PyJWT[crypto]>=2.10

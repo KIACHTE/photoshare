@@ -54,7 +54,7 @@ jobs:
       # On a fresh environment the azurerm provider can fail with "inconsistent
       # final plan" for the Function App CORS block (the website URL is unknown
       # until the storage account exists). A second apply then succeeds.
-      - run: terraform apply -input=false -auto-approve || terraform apply -input=false -auto-approve
+      - run: terraform apply -input=false -auto-approve || (sleep 60 && terraform apply -input=false -auto-approve)
       - id: out
         run: |
           for k in resource_group function_app_name api_base_url web_storage_account web_url tenant_id api_client_id web_client_id; do
@@ -77,7 +77,9 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with: { terraform_wrapper: false }
       - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_GCS_BUCKET }}"
-      - run: terraform apply -input=false -auto-approve
+      # On a brand-new project the Eventarc service agent's permissions take a
+      # few minutes to propagate; retry once after a pause.
+      - run: terraform apply -input=false -auto-approve || (sleep 90 && terraform apply -input=false -auto-approve)
 
   # 3) API code -> Azure Functions
   deploy-api:
@@ -90,6 +92,15 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # azurerm adds an "AzureWebJobsStorage" connection string with an EMPTY
+      # key even when identity-based storage is configured. It overrides the
+      # AzureWebJobsStorage__* identity settings and breaks the host, so remove it.
+      - name: Remove key-less AzureWebJobsStorage setting (azurerm workaround)
+        run: |
+          az functionapp config appsettings delete \
+            --resource-group "${{ needs.infra-azure.outputs.resource_group }}" \
+            --name "${{ needs.infra-azure.outputs.function_app_name }}" \
+            --setting-names AzureWebJobsStorage -o none
       - uses: Azure/functions-action@v1
         with:
           app-name: ${{ needs.infra-azure.outputs.function_app_name }}
