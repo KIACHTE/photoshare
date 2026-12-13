@@ -1,0 +1,111 @@
+name: PR checks and terraform plan
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  id-token: write       # OIDC to Azure and Google Cloud
+  contents: read
+  pull-requests: write  # post the plan as a comment
+
+env:
+  # Terraform azurerm/azuread providers + azurerm backend authenticate with GitHub OIDC
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_project_suffix: ${{ vars.PROJECT_SUFFIX }}
+  TF_VAR_location: ${{ vars.AZURE_LOCATION }}
+  TF_VAR_gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
+  TF_VAR_gcp_project_number: ${{ vars.GCP_PROJECT_NUMBER }}
+  TF_VAR_gcp_region: ${{ vars.GCP_REGION }}
+  TF_VAR_azure_state_resource_group: ${{ vars.TF_STATE_RG }}
+  TF_VAR_azure_state_storage_account: ${{ vars.TF_STATE_SA }}
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Secret scan (whole history)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+
+      - name: Install
+        run: pip install ruff pytest -r api/requirements.txt -r gcp_function/requirements.txt
+
+      - name: Lint
+        run: ruff check api gcp_function tests
+
+      - name: Unit tests
+        run: pytest -q tests
+
+      - uses: hashicorp/setup-terraform@v3
+      - name: terraform fmt
+        run: terraform fmt -check -recursive infra
+
+  plan:
+    runs-on: ubuntu-latest
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [azure, gcp]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        if: matrix.stack == 'gcp'
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SA }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_wrapper: false }
+
+      - name: terraform init
+        working-directory: infra/${{ matrix.stack }}
+        run: |
+          if [ "${{ matrix.stack }}" = "azure" ]; then
+            terraform init -input=false \
+              -backend-config="resource_group_name=${{ vars.TF_STATE_RG }}" \
+              -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}"
+          else
+            terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_GCS_BUCKET }}"
+          fi
+
+      - name: terraform validate
+        working-directory: infra/${{ matrix.stack }}
+        run: terraform validate -no-color
+
+      - name: terraform plan
+        id: plan
+        working-directory: infra/${{ matrix.stack }}
+        run: |
+          set -o pipefail
+          terraform plan -input=false -no-color -lock=false | tee plan.txt
+
+      - name: Comment plan on PR
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          STACK: ${{ matrix.stack }}
+          OUTCOME: ${{ steps.plan.outcome }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = `infra/${process.env.STACK}/plan.txt`;
+            let plan = fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : 'no plan output';
+            if (plan.length > 60000) plan = '...(truncated)\n' + plan.slice(-60000);
+            await github.rest.issues.createComment({
+              owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number,
+              body: `### Terraform plan: \`${process.env.STACK}\` (${process.env.OUTCOME})\n<details><summary>Show plan</summary>\n\n\`\`\`\n${plan}\n\`\`\`\n</details>`
+            });

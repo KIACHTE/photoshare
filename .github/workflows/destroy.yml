@@ -1,0 +1,55 @@
+name: Destroy environment (manual)
+
+# Run from the Actions tab after recording the demo to keep costs at zero.
+# Bootstrap resources (state storage, OIDC, budgets) are NOT touched.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "destroy" to confirm'
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_project_suffix: ${{ vars.PROJECT_SUFFIX }}
+  TF_VAR_location: ${{ vars.AZURE_LOCATION }}
+  TF_VAR_gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
+  TF_VAR_gcp_project_number: ${{ vars.GCP_PROJECT_NUMBER }}
+  TF_VAR_gcp_region: ${{ vars.GCP_REGION }}
+  TF_VAR_azure_state_resource_group: ${{ vars.TF_STATE_RG }}
+  TF_VAR_azure_state_storage_account: ${{ vars.TF_STATE_SA }}
+
+jobs:
+  destroy:
+    if: github.event.inputs.confirm == 'destroy'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SA }}
+      - uses: hashicorp/setup-terraform@v3
+
+      # Google Cloud first (it reads Azure's state), then Azure
+      - name: Destroy Google Cloud stack
+        working-directory: infra/gcp
+        run: |
+          terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_GCS_BUCKET }}"
+          terraform destroy -input=false -auto-approve
+      - name: Destroy Azure stack
+        working-directory: infra/azure
+        run: |
+          terraform init -input=false -backend-config="resource_group_name=${{ vars.TF_STATE_RG }}" -backend-config="storage_account_name=${{ vars.TF_STATE_SA }}"
+          terraform destroy -input=false -auto-approve

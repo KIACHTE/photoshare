@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PhotoShare</title>
+  <link rel="stylesheet" href="style.css">
+  <!-- config.js is generated at deploy time from Terraform outputs (no secrets in it) -->
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.28.1/lib/msal-browser.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>PhotoShare</h1>
+    <div id="account">
+      <span id="user-name"></span>
+      <button id="login-btn" hidden>Sign in with Microsoft</button>
+      <button id="logout-btn" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main id="app" hidden>
+    <section class="upload">
+      <input type="file" id="file-input" accept="image/jpeg,image/png,image/webp,image/gif">
+      <button id="upload-btn">Upload</button>
+      <span id="status"></span>
+    </section>
+    <section id="gallery"></section>
+  </main>
+
+  <p id="signed-out" hidden>Sign in to see and upload your photos.</p>
+
+  <script src="app.js"></script>
+</body>
+</html>

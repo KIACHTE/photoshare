@@ -1,0 +1,20 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "TENANT_ID": "<tenant id>",
+    "API_CLIENT_ID": "<api app client id>",
+    "COSMOS_ENDPOINT": "https://cosmos-photoshare-xxxx.documents.azure.com:443/",
+    "COSMOS_DATABASE": "photoshare",
+    "COSMOS_CONTAINER": "photos",
+    "KEY_VAULT_URL": "https://kv-photoshare-xxxx.vault.azure.net/",
+    "GCP_PROJECT_ID": "<gcp project id>",
+    "GCP_PROJECT_NUMBER": "<gcp project number>",
+    "GCP_WIF_POOL": "photoshare-xxxx-azure",
+    "GCP_WIF_PROVIDER": "entra",
+    "GCP_SA_EMAIL": "photoshare-api@<gcp project id>.iam.gserviceaccount.com",
+    "GCS_BUCKET": "photoshare-xxxx-media"
+  },
+  "Host": { "CORS": "http://localhost:8080" }
+}

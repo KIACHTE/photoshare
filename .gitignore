@@ -1,0 +1,26 @@
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+*.tfplan
+plan.txt
+crash.log
+infra/**/backend.hcl
+infra/gcp/.build/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Build output
+
+# Local config / secrets
+.env
+.env.*
+api/local.settings.json
+frontend/config.js
